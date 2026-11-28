@@ -425,7 +425,7 @@ def generate_camera_parallax_track_coords(
     grid_cols: int = 12,
     grid_rows: int = 8,
     margin_frac: float = 0.04,
-    arc_amplitude_frac: float = 0.12,
+    arc_amplitude_frac: float = 0.2,
     vertical_amplitude_frac: float = 0.0,
 ) -> str:
     """depth_norm(estimate_depth_norm 출력)으로 "카메라가 피사체를 중심에 고정한 채
@@ -467,11 +467,74 @@ def generate_camera_parallax_track_coords(
             frames = []
             for f in range(num_frames):
                 t = f / max(1, num_frames - 1)
-                profile = math.sin(math.pi * (t - 0.5))  # -1 -> 0 -> +1 완만한 호
+                # 2026-11-28 1차 실측 실패 교정: profile(0)이 0이 아니면(예: 이전의
+                # sin(pi*(t-0.5))는 t=0에서 이미 -1) 0번째 프레임 트랙 좌표가 실제
+                # start_image 내용과 어긋나 모델이 조건 자체를 무시하고 완전 정지
+                # 화면을 내놓는다(1차 시도 실측: 배경·피사체 전부 고정, 패럴랙스 0).
+                # ease-in-out이되 반드시 profile(0)=0에서 시작하는 단조증가 곡선으로 교체.
+                profile = (1 - math.cos(math.pi * t)) / 2  # 0 -> ... -> 1, 단조증가
                 dx = amplitude_px * rel * profile
                 dy = vertical_px * rel * profile
                 x = (px + dx) / w
                 y = (py + dy) / h
+                frames.append({
+                    "x": round(min(1.0, max(0.0, x)), 4),
+                    "y": round(min(1.0, max(0.0, y)), 4),
+                })
+            tracks.append(frames)
+    return json.dumps(tracks)
+
+
+def generate_dolly_track_coords(
+    depth_norm,
+    num_frames: int,
+    grid_cols: int = 36,
+    grid_rows: int = 20,
+    margin_frac: float = 0.04,
+    amplitude_frac: float = 0.2,
+) -> str:
+    """depth_norm으로 "카메라가 피사체 쪽으로 미는(dolly-in)" 단순한 포인트트랙 JSON을 생성.
+
+    2026-11-28/29 세션: generate_camera_parallax_track_coords(피사체 기준 상대깊이차로
+    배경/전경을 반대방향으로 미는 "오빗" 근사)를 96개·720개 트랙으로 3번 시도했지만
+    전부 완전정지화면으로 실패(트랙 좌표 자체·밀도 모두 검증됐는데도). 논문이 실제
+    성공 예시로 보여준 건 dolly-in/dolly-out/lateral처럼 더 단순한 카메라 이동뿐이라,
+    "depth 기반 근사 자체가 이 모델에 안 먹히는가" vs "오빗이 유독 안 되는가"를
+    분리해서 진단하기 위해 가장 단순한 형태(dolly-in)로 한 번 더 테스트한다.
+
+    수식은 오빗 버전처럼 "피사체 기준 상대깊이차"가 아니라, 화면 중심에서 바깥쪽으로
+    향하는 방향 × depth_norm(절대값, 가까울수록 큼) — 진짜 전진 돌리 카메라에서
+    가까운 점일수록 화면 중심에서 더 빠르게 멀어져 보이는 것과 같은 부호/형태.
+    화면 정중앙은 radial_dir=0이라 움직임이 없고(초점확장점), 가장자리+가까운
+    점일수록 가장 많이 움직인다.
+    """
+    import math
+
+    h, w = depth_norm.shape
+    margin_x = int(w * margin_frac)
+    margin_y = int(h * margin_frac)
+    xs = [margin_x + i * (w - 2 * margin_x) / max(1, grid_cols - 1) for i in range(grid_cols)]
+    ys = [margin_y + j * (h - 2 * margin_y) / max(1, grid_rows - 1) for j in range(grid_rows)]
+
+    cx, cy = w / 2.0, h / 2.0
+    amplitude_px = amplitude_frac * w
+
+    tracks: list[list[dict[str, float]]] = []
+    for gy in ys:
+        for gx in xs:
+            px = min(w - 1, max(0, int(round(gx))))
+            py = min(h - 1, max(0, int(round(gy))))
+            rdx, rdy = (px - cx), (py - cy)
+            rlen = math.hypot(rdx, rdy) or 1.0
+            ux, uy = rdx / rlen, rdy / rlen
+            closeness = float(depth_norm[py, px])
+            frames = []
+            for f in range(num_frames):
+                t = f / max(1, num_frames - 1)
+                profile = (1 - math.cos(math.pi * t)) / 2  # 0 -> 1 단조증가, t=0에서 0 보장
+                mag = amplitude_px * closeness * profile
+                x = (px + ux * mag) / w
+                y = (py + uy * mag) / h
                 frames.append({
                     "x": round(min(1.0, max(0.0, x)), 4),
                     "y": round(min(1.0, max(0.0, y)), 4),
@@ -711,7 +774,13 @@ if __name__ == "__main__":
     # 사진(그랜드 볼룸 세트, comfyui/assets/subject_ref_ballroom.png)으로 교체.
     ballroom_image = os.path.join(here, "assets", "subject_ref_ballroom.png")
     depth_norm = estimate_depth_norm(ballroom_image)
-    parallax_track_coords = generate_camera_parallax_track_coords(depth_norm, num_frames=81)
+    # 2026-11-28 2차 실측 실패 교정: 96개 트랙으론 패럴랙스가 전혀 반영 안 됐다(완전
+    # 정지화면, 트랙 좌표 자체 검증 결과 최대 78px 이동은 정상 계산됐었음). 논문
+    # 실측(Table 6-7)이 카메라 제어엔 512~1024개 트랙이 필요하다고 명시한 걸 뒤늦게
+    # 반영 — 36x20=720개로 밀도를 대폭 올림.
+    parallax_track_coords = generate_camera_parallax_track_coords(
+        depth_norm, num_frames=81, grid_cols=36, grid_rows=20
+    )
     write_workflow_json(
         os.path.join(here, "workflows", "demo_camera_parallax_arc_wanmove.json"),
         backend="wanmove_gguf",
@@ -723,4 +792,19 @@ if __name__ == "__main__":
             "subject stays centered and still, consistent identity"
         ),
         track_coords=parallax_track_coords,
+    )
+    # 2026-11-29: 오빗 근사가 3번(96개/720개 등) 전부 완전정지화면으로 실패해서,
+    # "depth 기반 근사 자체가 안 먹히는가" vs "오빗이 유독 안 되는가"를 분리 진단하기
+    # 위해 논문이 실제 성공사례로 보여준 가장 단순한 카메라이동(dolly-in)으로 테스트.
+    dolly_track_coords = generate_dolly_track_coords(depth_norm, num_frames=81, grid_cols=36, grid_rows=20)
+    write_workflow_json(
+        os.path.join(here, "workflows", "demo_camera_dolly_in_wanmove.json"),
+        backend="wanmove_gguf",
+        shot_id="demo_camera_dolly_in",
+        subject_image_path="subject_ref_ballroom.png",
+        positive_prompt=(
+            "cinematic photoreal woman in sparkling gown sitting in a grand ballroom, "
+            "warm chandelier light, camera slowly pushes in toward the subject, consistent identity"
+        ),
+        track_coords=dolly_track_coords,
     )
