@@ -143,23 +143,14 @@ for subdir, filename, url in WANMOVE_MODELS:
 
 # ---------------------------------------------------------------------------
 step("4b/7 참조 이미지 확인")
-subject_src = f"{CONTENT}/subject_ref.png"
-subject_cache = f"{DRIVE_CACHE}/subject_ref.png"
-comfy_input = f"{COMFYUI}/input/subject_ref.png"
-if os.path.exists(subject_src):
-    run(f"cp '{subject_src}' '{comfy_input}'")
-    if not os.path.exists(subject_cache):
-        run(f"cp '{subject_src}' '{subject_cache}'")
-        print("subject_ref.png를 Drive 캐시에도 저장 — 다음부터는 재업로드 불필요")
-    print("subject_ref.png 준비 완료")
-elif os.path.exists(subject_cache):
-    run(f"cp '{subject_cache}' '{comfy_input}'")
-    print("Drive 캐시에서 subject_ref.png 복사 완료")
+# 2026-11-28: 참조 이미지(subject_ref_ballroom.png)가 이제 repo에 커밋돼 있어
+# 셀 0(레포 클론)만으로 이미 받아져 있다 — 수동 업로드/Drive 캐시 필요 없음.
+# submit_wanmove_demo.py가 REPO/comfyui/assets/에서 바로 ComfyUI input/으로 복사한다.
+ballroom_ref = f"{REPO}/comfyui/assets/subject_ref_ballroom.png"
+if os.path.exists(ballroom_ref):
+    print(f"참조 이미지 확인됨(repo에 포함됨): {ballroom_ref}")
 else:
-    print(
-        "⚠️ subject_ref.png 없음 — Colab 파일 패널(좌측 폴더 아이콘)에서 "
-        "/content/ 에 업로드한 뒤 이 스크립트를 다시 실행할 것"
-    )
+    print(f"⚠️ 참조 이미지 없음: {ballroom_ref} — 레포 클론이 최신인지 확인할 것")
 
 # ---------------------------------------------------------------------------
 step("5/7 cloudflared 설치 확인")

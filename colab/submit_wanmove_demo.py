@@ -1,8 +1,10 @@
 """
-Wan-Move 오빗 데모 샷을 이미 떠있는 ComfyUI 서버에 제출하는 원샷 스크립트.
+Wan-Move 카메라 패럴랙스 데모 샷을 이미 떠있는 ComfyUI 서버에 제출하는 원샷 스크립트.
 
-전제: bootstrap_wanmove_and_tunnel.py로 ComfyUI가 이미 127.0.0.1:8188에서 돌고 있고,
-/content/subject_ref.png가 Colab 파일 패널로 업로드되어 있을 것.
+전제: bootstrap_wanmove_and_tunnel.py로 ComfyUI가 이미 127.0.0.1:8188에서 돌고 있을 것.
+
+2026-11-28: 참조 이미지가 이제 repo에 커밋돼 있어(comfyui/assets/subject_ref_ballroom.png)
+수동 업로드가 필요 없다 — 셀 0(레포 클론)만 하면 이 스크립트가 바로 복사해서 쓴다.
 
 Colab에서 쓰는 법:
     !python /content/stereo-morph-pipeline/colab/submit_wanmove_demo.py
@@ -14,10 +16,10 @@ import shutil
 
 import requests
 
-SUBJECT_SRC = "/content/subject_ref.png"
-SUBJECT_DST = "/content/ComfyUI/input/subject_ref.png"
+SUBJECT_SRC = "/content/stereo-morph-pipeline/comfyui/assets/subject_ref_ballroom.png"
+SUBJECT_DST = "/content/ComfyUI/input/subject_ref_ballroom.png"
 WORKFLOW_PATH = (
-    "/content/stereo-morph-pipeline/comfyui/workflows/demo_rotating_long_take_wanmove.json"
+    "/content/stereo-morph-pipeline/comfyui/workflows/demo_camera_parallax_arc_wanmove.json"
 )
 
 shutil.copy(SUBJECT_SRC, SUBJECT_DST)
