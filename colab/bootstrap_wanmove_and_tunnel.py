@@ -88,14 +88,28 @@ for sub in ["unet", "text_encoders", "clip_vision", "vae", "loras"]:
     os.makedirs(f"{COMFYUI}/models/{sub}", exist_ok=True)
 
 # ---------------------------------------------------------------------------
-step("3/7 Google Drive 마운트")
-try:
-    from google.colab import drive  # type: ignore
-
-    drive.mount("/content/drive")
-    print("Drive 마운트 성공")
-except Exception as e:  # noqa: BLE001
-    print("Drive 마운트 실패, 캐시 없이 진행:", e)
+step("3/7 Google Drive 마운트 확인")
+# 2026-11-28 확정: drive.mount()는 IPython 커널의 comm 채널이 있어야 OAuth 플로우가
+# 동작한다 — 이 스크립트처럼 `!python script.py` 서브프로세스 안에서 호출하면
+# 100% 'NoneType' object has no attribute 'kernel' 로 실패한다(커널이 아예 없으니까).
+# 그런데도 그 실패를 삼키고 os.makedirs(DRIVE_CACHE)만 해버리면 "마운트된 것처럼
+# 보이는 로컬 빈 폴더"가 생겨서, 이후 모델 다운로드 캐시 로직이 거기에 cp를 하고도
+# "Drive에 저장했다"고 착각한다 — 실제로는 이 런타임이 끝나면 전부 사라지는 가짜
+# 캐시였다(2026-11-27~28 세션에서 실측: 런타임 2번 다 11GB 모델 풀 재다운로드).
+# 고친 방법: 이 스크립트는 마운트를 "시도"하지 않는다. 노트북 셀에서 미리
+#   from google.colab import drive; drive.mount("/content/drive")
+# 를 직접 실행해뒀다면 /content/drive/MyDrive가 실제로 존재할 것이므로 그것만 확인한다.
+real_drive_mounted = os.path.isdir(f"{CONTENT}/drive/MyDrive")
+if real_drive_mounted:
+    print("Drive 마운트 확인됨 (노트북 셀에서 먼저 마운트했을 것) — 캐시 사용 가능")
+else:
+    print(
+        "⚠️ Drive 마운트 안 됨 — 이 스크립트는 서브프로세스라 마운트를 직접 못 한다.\n"
+        "   노트북에서 새 셀을 만들어 아래 두 줄을 먼저 실행한 뒤 이 스크립트를 다시 돌릴 것:\n"
+        "     from google.colab import drive\n"
+        "     drive.mount('/content/drive')\n"
+        "   지금은 캐시 없이 진행 — 모델을 전부 새로 다운로드하며, 이번 런타임이 끝나면 사라짐."
+    )
 
 os.makedirs(DRIVE_CACHE, exist_ok=True)
 

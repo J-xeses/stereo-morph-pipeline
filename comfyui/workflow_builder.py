@@ -396,7 +396,94 @@ def build_workflow_vace(
     return workflow
 
 
+def estimate_depth_norm(image_path: str):
+    """subject 이미지의 상대깊이 맵(0~1, 높을수록 카메라에 가까움)을 추정.
+
+    2026-11-28 확정 — Wan-Move 논문(arxiv 2512.08765) Sec.5.4/10.2를 직접 확인한
+    결과, 카메라 오빗/카메라 제어는 모노큘러 depth로 전체 화면 포인트를 들어올려
+    카메라 경로를 따라 재투영하는 방식이 공식 기법("drag background elements
+    directly" / Geng et al. depth reprojection)이다 — 피사체 주변 점들이 원을
+    그리며 도는 이전 방식(generate_orbit_track_coords, 2연속 실패)과는 다르다.
+    여기선 전체 3D 재투영 대신 depth 상대값으로 시차(parallax) 크기만 조절하는
+    경량 근사(generate_camera_parallax_track_coords 참고)를 쓴다 — 로컬 CPU에서
+    Depth-Anything-V2-Small(~100MB, `pip install transformers`)이면 충분하다.
+    """
+    import numpy as np
+    from PIL import Image
+    from transformers import pipeline
+
+    img = Image.open(image_path).convert("RGB")
+    depth_pipe = pipeline(task="depth-estimation", model="depth-anything/Depth-Anything-V2-Small-hf")
+    result = depth_pipe(img)
+    depth = np.array(result["depth"], dtype=np.float32)
+    return (depth - depth.min()) / (depth.max() - depth.min() + 1e-6)
+
+
+def generate_camera_parallax_track_coords(
+    depth_norm,
+    num_frames: int,
+    grid_cols: int = 12,
+    grid_rows: int = 8,
+    margin_frac: float = 0.04,
+    arc_amplitude_frac: float = 0.12,
+    vertical_amplitude_frac: float = 0.0,
+) -> str:
+    """depth_norm(estimate_depth_norm 출력)으로 "카메라가 피사체를 중심에 고정한 채
+    좌우로 호를 그리며 도는" 시차 기반 포인트트랙 JSON(WanMoveTracksFromCoords용)을 생성.
+
+    2026-11-28 핵심 교정: generate_orbit_track_coords(화면 전체가 같은 원을 그리며
+    회전)는 논문이 설명하는 방식과 달랐고, 2연속 실패(고개회전 / 링 모양 소품 출현)로
+    이어졌음이 논문 재확인으로 드러남. 논문 Sec.5.4의 "배경을 직접 드래그" 원리를
+    깊이차 기반으로 근사:
+        motion(point) = amplitude * (depth_norm[point] - subject_depth) * profile(t)
+    피사체(depth ≈ subject_depth)는 거의 안 움직이고(카메라가 피사체를 주시하며
+    돈다고 가정), 배경(더 멂=depth 작음)은 한쪽으로, 전경(더 가까움=depth 큼, 예:
+    소파·오토만)은 반대쪽으로 움직여 실제 시차를 만든다. profile(t)는 -arc/2~+arc/2를
+    왕복하는 완만한 S자(ease-in-out) 호 — 풀 360도 랩어라운드는 점이 화면 밖으로
+    나갔다 들어오는 걸 포인트트랙 방식 자체가 표현 못 해서(논문에도 오빗 예시가 없고
+    dolly-in/out·lateral 예시만 있는 이유가 이것) 의도적으로 뺐다.
+    """
+    import math
+
+    h, w = depth_norm.shape
+    margin_x = int(w * margin_frac)
+    margin_y = int(h * margin_frac)
+    xs = [margin_x + i * (w - 2 * margin_x) / max(1, grid_cols - 1) for i in range(grid_cols)]
+    ys = [margin_y + j * (h - 2 * margin_y) / max(1, grid_rows - 1) for j in range(grid_rows)]
+
+    cy, cx = h // 2, w // 2
+    patch = depth_norm[max(0, cy - 20):cy + 20, max(0, cx - 20):cx + 20]
+    subject_depth = float(patch.mean()) if patch.size else 0.5
+
+    amplitude_px = arc_amplitude_frac * w
+    vertical_px = vertical_amplitude_frac * h
+
+    tracks: list[list[dict[str, float]]] = []
+    for gy in ys:
+        for gx in xs:
+            px = min(w - 1, max(0, int(round(gx))))
+            py = min(h - 1, max(0, int(round(gy))))
+            rel = float(depth_norm[py, px]) - subject_depth
+            frames = []
+            for f in range(num_frames):
+                t = f / max(1, num_frames - 1)
+                profile = math.sin(math.pi * (t - 0.5))  # -1 -> 0 -> +1 완만한 호
+                dx = amplitude_px * rel * profile
+                dy = vertical_px * rel * profile
+                x = (px + dx) / w
+                y = (py + dy) / h
+                frames.append({
+                    "x": round(min(1.0, max(0.0, x)), 4),
+                    "y": round(min(1.0, max(0.0, y)), 4),
+                })
+            tracks.append(frames)
+    return json.dumps(tracks)
+
+
 def generate_orbit_track_coords(
+    # 2026-11-28: 2연속 실패 확정(고개회전 / 링 모양 소품 출현) — 논문 재확인 결과
+    # 화면 전체가 "같은 원"을 그리며 도는 이 방식 자체가 틀렸었다. 위
+    # generate_camera_parallax_track_coords로 교체됨. 이 함수는 참고용으로만 보존.
     num_frames: int,
     num_tracks: int = 5,
     arc_degrees: float = 360.0,
@@ -616,15 +703,24 @@ if __name__ == "__main__":
         subject_image_path="subject_ref.png",
         positive_prompt="cinematic photoreal subject, bullet time orbit shot, consistent identity",
     )
-    # Wan-Move 백엔드: GenerateTracks 좌→우 placeholder 대신 실제 360도 오빗
-    # 포인트트랙(track_coords)을 생성해서 넣는다 — 2026-10-30 세션에서 다음
-    # 단계로 미뤄뒀던 작업.
-    orbit_track_coords = generate_orbit_track_coords(num_frames=81, arc_degrees=360.0)
+    # Wan-Move 백엔드 2026-11-28 재설계: "화면 전체가 같은 원을 그리며 도는" 방식은
+    # 2연속 실패(고개회전 / 링 모양 소품 출현)가 확정됐고, 논문 재확인 결과 원인도
+    # 밝혀졌다(generate_orbit_track_coords 독스트링 참고) — depth 기반 시차 방식
+    # (generate_camera_parallax_track_coords)으로 교체. 참조 이미지도 흰 배경
+    # (subject_ref.png)으로는 애초에 "배경 시차"가 생길 수 없어서, 배경이 있는
+    # 사진(그랜드 볼룸 세트, comfyui/assets/subject_ref_ballroom.png)으로 교체.
+    ballroom_image = os.path.join(here, "assets", "subject_ref_ballroom.png")
+    depth_norm = estimate_depth_norm(ballroom_image)
+    parallax_track_coords = generate_camera_parallax_track_coords(depth_norm, num_frames=81)
     write_workflow_json(
-        os.path.join(here, "workflows", "demo_rotating_long_take_wanmove.json"),
+        os.path.join(here, "workflows", "demo_camera_parallax_arc_wanmove.json"),
         backend="wanmove_gguf",
-        shot_id="demo_rotating_long_take",
-        subject_image_path="subject_ref.png",
-        positive_prompt="cinematic photoreal subject, camera orbiting 360 degrees around subject, consistent identity",
-        track_coords=orbit_track_coords,
+        shot_id="demo_camera_parallax_arc",
+        subject_image_path="subject_ref_ballroom.png",
+        positive_prompt=(
+            "cinematic photoreal woman in sparkling gown sitting in a grand ballroom, "
+            "warm chandelier light, camera slowly arcs side to side, background parallax motion, "
+            "subject stays centered and still, consistent identity"
+        ),
+        track_coords=parallax_track_coords,
     )
